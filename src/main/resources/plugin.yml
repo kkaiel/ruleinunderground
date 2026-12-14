@@ -1,5 +1,5 @@
 name: ServerRules
-version: 1.0.0
+version: 1.0.1
 main: kr.kaiel.serverrules.ServerRulesPlugin
 api-version: '26.3'
 author: ServerAdmin

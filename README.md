@@ -1,28 +1,11 @@
-# ServerRules 1.0.0
+# ServerRules 1.0.1
 
-독립형 Paper 플러그인 소스 프로젝트입니다.
+## Build
+Run `mvn --batch-mode clean package` with Java 21 or newer.
 
-## 포함 기능
-- 오버월드 플레이어 설치 상자/덫 상자/통: Y=100 이상만 허용
-- 플레이어 설치 보관함 위치를 `placed-containers.yml`에 저장
-- 플레이어 설치 보관함의 3차원 2블록 큐브 영역(각 축 ±2) 안에서 새 블록 설치 차단
-- 보호 구역 내 물/용암 버킷 설치 및 액체 유입 차단
-- 모래/붉은 모래/자갈 낙하 및 피스톤 이동 우회 차단
-- 네더/엔드 플레이어 설치 상자/통 금지
-- 네더/엔드 자연 생성 컨테이너는 아이템 꺼내기 허용, 넣기 및 호퍼 삽입 차단
-- 화로/용광로/훈연기/모루/호퍼/발사기/공급기/양조기: Y=30 이상만 허용
-- 제작대는 제한하지 않음
-- 일반 유저의 `/immortal enchant`, `/immortal anvil`, `/im enchant`, `/im anvil` 차단
-- `immortalenchant.admin` 권한 보유자(OP 기본값)는 명령어 사용 가능
-
-## 빌드
-Java 21 이상 및 Maven 필요:
-`mvn package`
-
-생성 JAR: `target/ServerRules-1.0.0.jar`
-
-## 설치
-생성된 JAR을 서버 `plugins` 폴더에 넣고 서버를 재시작합니다.
-
-## 주의
-현재 소스는 Paper API 대상으로 작성되었습니다. 이 실행 환경에는 Maven/인터넷/Paper API가 없어 실제 Paper 서버에서 컴파일 및 런타임 검증을 수행하지 못했습니다. 서버 적용 전 별도 테스트 서버에서 반드시 확인하세요.
+## Rules
+- Player-placed chest, trapped chest, barrel and every copper chest variant: Overworld Y >= 100 only.
+- Player-placed storage containers create a 2-block (X/Y/Z) protected radius; normal block placement, fluids, falling blocks and piston movement are blocked inside it.
+- Natural containers remain breakable/lootable; natural Nether/End containers cannot receive items.
+- Work and automation blocks listed in `ServerRulesPlugin#isRestrictedWorkBlock` can only be placed/used at Y >= 30.
+- ImmortalEnchant GUI commands remain admin-only.

@@ -1,0 +1,4 @@
+빌드 상태: 소스 프로젝트 작성 완료, JAR 빌드 미완료.
+사유: 현재 실행 환경에 Maven/Gradle 및 Paper API 의존성이 없고 외부 저장소 DNS 접근도 불가능함.
+서버 적용용 JAR이라고 오인하지 않도록 이 ZIP에는 JAR을 포함하지 않음.
+서버에서 사용하려면 Java 21+와 Maven, Paper 저장소 접근이 가능한 환경에서 `mvn package` 실행 필요.

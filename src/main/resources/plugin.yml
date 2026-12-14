@@ -1,0 +1,6 @@
+name: ServerRules
+version: 1.0.0
+main: kr.kaiel.serverrules.ServerRulesPlugin
+api-version: '26.3'
+author: ServerAdmin
+description: Server storage, underground placement and command restrictions

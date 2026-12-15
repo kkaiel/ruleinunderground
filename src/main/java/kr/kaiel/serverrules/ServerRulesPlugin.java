@@ -32,6 +32,7 @@ import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
+import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
@@ -114,11 +115,26 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockPlaceRecord(BlockPlaceEvent event) {
+        boolean changed = false;
+
         Block block = event.getBlockPlaced();
         if (isProtectedStorage(block.getType())) {
-            protectedStorage.add(key(block));
-            saveStorageData();
+            changed |= protectedStorage.add(key(block));
         }
+
+        // Double chests and other multi-place blocks can occupy more than one
+        // block position. Record every resulting storage half so a player-made
+        // double chest is never mistaken for a naturally generated container.
+        if (event instanceof BlockMultiPlaceEvent multi) {
+            for (BlockState replaced : multi.getReplacedBlockStates()) {
+                Block part = replaced.getBlock();
+                if (isProtectedStorage(part.getType())) {
+                    changed |= protectedStorage.add(key(part));
+                }
+            }
+        }
+
+        if (changed) saveStorageData();
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -140,11 +156,9 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
     public void onBucketEmpty(PlayerBucketEmptyEvent event) {
         Block target = event.getBlockClicked().getRelative(event.getBlockFace());
         if (insideStorageZone(target)) {
-            BlockData beforeData = target.getBlockData().clone();
-            EquipmentSlot hand = event.getHand();
-            ItemStack beforeItem = itemInHand(event.getPlayer(), hand).clone();
+            // Cancelling the bucket event before the server places the liquid
+            // preserves the filled bucket. Never issue a manual refund.
             event.setCancelled(true);
-            restoreIfCancelledPlacementConsumedItem(event.getPlayer(), hand, beforeItem, target, beforeData);
             event.getPlayer().sendMessage("플레이어 보관함 주변 반경 2블록에는 액체를 설치할 수 없습니다.");
         }
     }
@@ -258,38 +272,44 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
     }
 
     /* ---------------------------------------------------------------------
-       Natural Nether/End containers: loot can be taken, but items cannot be
-       inserted by players or hoppers.
+       Natural containers in every dimension: loot can be taken, but items cannot be
+       inserted by players, hoppers, or inventory item pickup.
        --------------------------------------------------------------------- */
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onInventoryClick(InventoryClickEvent event) {
         Inventory top = event.getView().getTopInventory();
-        if (!isNaturalNetherEndContainer(top)) return;
+        if (!isNaturalContainer(top)) return;
 
         Inventory clicked = event.getClickedInventory();
-        InventoryAction action = event.getAction();
         boolean clickedTop = clicked == top;
+        InventoryAction action = event.getAction();
 
-        // Block every supported route that can transfer an item INTO the
-        // protected loot inventory. Taking items out of the top inventory
-        // remains allowed.
-        boolean insertIntoTop = clickedTop && switch (action) {
+        // Any cursor stack placed onto a top-inventory slot is insertion,
+        // regardless of Bukkit's action classification.
+        boolean cursorInsertion = clickedTop
+                && event.getCursor() != null && !event.getCursor().getType().isAir();
+
+        // Number-key / offhand swaps and shift-clicks from the player inventory
+        // are insertion paths even when the cursor itself is empty.
+        boolean hotbarInsertion = clickedTop && (
+                action == InventoryAction.HOTBAR_SWAP
+                || action == InventoryAction.HOTBAR_MOVE_AND_READD);
+
+        boolean shiftInsertion = !clickedTop && clicked != null
+                && action == InventoryAction.MOVE_TO_OTHER_INVENTORY;
+
+        // Also reject all action types that explicitly place or swap an item.
+        boolean actionInsertion = clickedTop && switch (action) {
             case PLACE_ALL, PLACE_ONE, PLACE_SOME, SWAP_WITH_CURSOR,
                     HOTBAR_SWAP, HOTBAR_MOVE_AND_READD -> true;
             default -> false;
         };
 
-        // Shift-clicking an item in the player's inventory may move it into
-        // the top inventory. Shift-clicking the top inventory is extraction
-        // and is intentionally allowed.
-        boolean shiftInsert = !clickedTop && clicked != null
-                && action == InventoryAction.MOVE_TO_OTHER_INVENTORY;
-
-        if (insertIntoTop || shiftInsert) {
+        if (cursorInsertion || hotbarInsertion || shiftInsertion || actionInsertion) {
             event.setCancelled(true);
             if (event.getWhoClicked() instanceof Player player) {
-                player.sendMessage("네더와 엔드의 자연 생성 보관함에는 아이템을 넣을 수 없습니다.");
+                player.sendMessage("자연 생성 보관함에는 아이템을 넣을 수 없습니다.");
             }
         }
     }
@@ -297,13 +317,13 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onInventoryDrag(InventoryDragEvent event) {
         Inventory top = event.getView().getTopInventory();
-        if (!isNaturalNetherEndContainer(top)) return;
+        if (!isNaturalContainer(top)) return;
         int topSize = top.getSize();
         for (int rawSlot : event.getRawSlots()) {
             if (rawSlot >= 0 && rawSlot < topSize) {
                 event.setCancelled(true);
                 if (event.getWhoClicked() instanceof Player player) {
-                    player.sendMessage("네더와 엔드의 자연 생성 보관함에는 아이템을 넣을 수 없습니다.");
+                    player.sendMessage("자연 생성 보관함에는 아이템을 넣을 수 없습니다.");
                 }
                 return;
             }
@@ -312,7 +332,14 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onHopperMove(InventoryMoveItemEvent event) {
-        if (isNaturalNetherEndContainer(event.getDestination())) event.setCancelled(true);
+        // Only block insertion into the natural container. Pulling loot out is allowed.
+        if (isNaturalContainer(event.getDestination())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onInventoryPickup(InventoryPickupItemEvent event) {
+        // Prevent a hopper/container from collecting dropped items into a natural chest/barrel.
+        if (isNaturalContainer(event.getInventory())) event.setCancelled(true);
     }
 
     /* ---------------------------------------------------------------------
@@ -341,36 +368,34 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
        Helpers.
        --------------------------------------------------------------------- */
 
-    private boolean isNaturalNetherEndContainer(Inventory inventory) {
+    /**
+     * Returns true only for a chest/barrel block that was not placed by a player
+     * according to this plugin's persistent placement registry. This applies
+     * equally to Overworld, Nether, and End inventories.
+     */
+    private boolean isNaturalContainer(Inventory inventory) {
         if (inventory == null) return false;
 
-        // Prefer the inventory's block location. Some Paper/Bukkit inventory
-        // implementations do not expose a BlockState holder consistently.
+        // For single-block inventories, the inventory location is the most direct locator.
         Location location = inventory.getLocation();
         if (location != null && location.getWorld() != null) {
-            World.Environment environment = location.getWorld().getEnvironment();
-            if (environment == World.Environment.NETHER || environment == World.Environment.THE_END) {
-                Block block = location.getBlock();
-                if (isChestOrBarrel(block.getType()) && !protectedStorage.contains(key(block))) {
-                    return true;
-                }
+            Block block = location.getBlock();
+            if (isChestOrBarrel(block.getType())) {
+                return !protectedStorage.contains(key(block));
             }
         }
 
-        // Fallback for double chests and implementations that expose only
-        // their InventoryHolder rather than an inventory location.
+        // Double chests may expose their two halves through the holder instead.
         InventoryHolder holder = inventory.getHolder();
         if (holder instanceof DoubleChest doubleChest) {
-            return isNaturalNetherEndHolder(doubleChest.getLeftSide())
-                    || isNaturalNetherEndHolder(doubleChest.getRightSide());
+            return isNaturalContainerHolder(doubleChest.getLeftSide())
+                    || isNaturalContainerHolder(doubleChest.getRightSide());
         }
-        return isNaturalNetherEndHolder(holder);
+        return isNaturalContainerHolder(holder);
     }
 
-    private boolean isNaturalNetherEndHolder(InventoryHolder holder) {
+    private boolean isNaturalContainerHolder(InventoryHolder holder) {
         if (!(holder instanceof BlockState state) || !(state instanceof Container)) return false;
-        World.Environment environment = state.getWorld().getEnvironment();
-        if (environment != World.Environment.NETHER && environment != World.Environment.THE_END) return false;
         Block block = state.getBlock();
         return isChestOrBarrel(block.getType()) && !protectedStorage.contains(key(block));
     }
@@ -482,45 +507,10 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
     }
 
     private void deny(BlockPlaceEvent event, String message) {
-        Block target = event.getBlockPlaced();
-        BlockData beforeData = event.getBlockReplacedState().getBlockData().clone();
-        EquipmentSlot hand = event.getHand();
-        ItemStack beforeItem = itemInHand(event.getPlayer(), hand).clone();
+        // Bukkit does not consume the held item when a placement event is
+        // cancelled. Do not manually refund: doing so can duplicate items.
         event.setCancelled(true);
-
-        // Normally Bukkit does not consume an item for a cancelled placement.
-        // This next-tick reconciliation is a guard for server/plugin edge cases:
-        // restore only a proven count decrease, and only if the target block
-        // remained exactly as it was before the attempted placement.
-        restoreIfCancelledPlacementConsumedItem(event.getPlayer(), hand, beforeItem, target, beforeData);
         event.getPlayer().sendMessage(message);
     }
 
-    private ItemStack itemInHand(Player player, EquipmentSlot hand) {
-        PlayerInventory inventory = player.getInventory();
-        return hand == EquipmentSlot.OFF_HAND ? inventory.getItemInOffHand() : inventory.getItemInMainHand();
-    }
-
-    private void setItemInHand(Player player, EquipmentSlot hand, ItemStack item) {
-        PlayerInventory inventory = player.getInventory();
-        if (hand == EquipmentSlot.OFF_HAND) inventory.setItemInOffHand(item);
-        else inventory.setItemInMainHand(item);
-    }
-
-    private void restoreIfCancelledPlacementConsumedItem(Player player, EquipmentSlot hand,
-                                                         ItemStack beforeItem, Block target,
-                                                         BlockData beforeData) {
-        Bukkit.getScheduler().runTask(this, () -> {
-            if (!player.isOnline() || !target.getBlockData().equals(beforeData)) return;
-            ItemStack current = itemInHand(player, hand);
-            if (current == null || current.getType().isAir()) {
-                setItemInHand(player, hand, beforeItem.clone());
-                return;
-            }
-            if (current.isSimilar(beforeItem) && current.getAmount() < beforeItem.getAmount()) {
-                current.setAmount(beforeItem.getAmount());
-                setItemInHand(player, hand, current);
-            }
-        });
-    }
 }

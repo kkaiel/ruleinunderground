@@ -1,14 +1,15 @@
 ServerRules source update
 
 Changes in this update:
-- Natural chest, trapped chest, and barrel inventories are classified in all three dimensions (Overworld, Nether, End).
-- Player-placed storage is exempted using the persistent placed-containers.yml registry.
-- Both halves of multi-block placed storage (including double chests) are registered.
-- Player insertion paths (cursor placement, shift-click, hotbar swap, drag) remain blocked for natural containers.
-- Hopper transfer into natural containers and inventory pickup into natural containers are blocked.
-- Loot extraction from natural containers remains allowed.
+- Restricted block placement remains cancelled before the placement completes.
+- Added next-tick inventory reconciliation for cancelled placements.
+- The plugin snapshots the attempted item and counts matching stacks across player storage, armor, offhand, and cursor.
+- It restores at most the one item that a single block placement could consume, and only when a measured net deficit exists.
+- It does not issue a fixed refund when cancellation already preserved the item.
+- If another plugin ultimately allows the block placement, no refund is issued.
+- The same deny path is used by restricted storage placement, underground work-block placement, and protected storage-zone placement.
 
 Build status:
-- Source changes and archive contents were checked.
+- Source edits were applied and reviewed for the requested placement-refund logic.
 - Maven is not installed in this execution environment, so compilation and Paper runtime tests have NOT been performed.
 - Build with the repository GitHub Actions workflow or `mvn clean package` in a Maven environment before installing the JAR.

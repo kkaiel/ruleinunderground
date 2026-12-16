@@ -1,19 +1,17 @@
-# ServerRules
+# ServerRules 1.0.2
 
-Paper plugin enforcing the server's storage placement, protected storage radius, underground work-block, piston, liquid, and related rules.
+## Placement item-consumption fix
 
-## Placement cancellation and item preservation
+This version adds a pre-flight `PlayerInteractEvent` guard for normal right-click block placement. It denies item use and block interaction before vanilla enters the block-placement pipeline when a placement would violate:
 
-Restricted block placements are cancelled before the placement completes. The plugin then checks the player's inventory on the next tick and restores at most one item only if the attempted item has a measured net deficit. It does not blindly refund an item when the cancelled placement already preserved it. This is intended to avoid both item loss and fixed-refund duplication.
+- Chest/barrel/copper-chest dimension and Y=100 rules
+- Restricted work-block Y=30 rule
+- Player storage protection radius
 
-The reconciliation covers storage slots, armor slots, offhand, and cursor. As with any inventory reconciliation, interaction with other plugins that independently move or consume the same item during that tick should be tested on the live server.
+The existing `BlockPlaceEvent` validation remains as a secondary safety check. No item refund or manual item-stack mutation is performed, avoiding refund-based duplication.
 
 ## Build
 
-Use Java 21 and Maven:
+Run `mvn clean package` with the Maven Paper API dependency available. The resulting jar is under `target/`.
 
-```bash
-mvn --batch-mode --no-transfer-progress clean package
-```
-
-The GitHub Actions workflow builds the JAR and uploads it as an artifact. Compilation and Paper runtime testing are still required before production use.
+Note: this source was not compiled or tested against a live Paper server in the current environment. The project retains its existing Paper API dependency version; verify compatibility with the server's exact API before deployment.

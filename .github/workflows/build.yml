@@ -27,7 +27,7 @@ jobs:
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: ServerRules-1.0.1
-          path: target/ServerRules-1.0.1.jar
+          name: ServerRules-1.0.2
+          path: target/ServerRules-1.0.2.jar
           if-no-files-found: error
           retention-days: 14

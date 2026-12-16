@@ -5,6 +5,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
@@ -14,6 +15,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
@@ -246,6 +248,65 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
                 || pistonTouchesStorageZone(event.getBlocks(), dx, dy, dz)
                 || pistonCrossesWorkHeight(event.getBlocks(), dy)) {
             event.setCancelled(true);
+        }
+    }
+
+    /**
+     * Pre-flight placement guard. BlockPlaceEvent is fired after the interaction
+     * has entered Bukkit's placement pipeline. On some server/plugin combinations
+     * a later cancellation can still leave the held stack decremented. Denying
+     * item use here prevents the placement pipeline from starting at all.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onRestrictedPlacementAttempt(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK || event.getClickedBlock() == null) return;
+
+        ItemStack item = event.getItem();
+        if (item == null || item.getType().isAir() || !item.getType().isBlock()) return;
+
+        Block clicked = event.getClickedBlock();
+        // Vanilla places into a replaceable clicked block; otherwise it places
+        // against the clicked face. Match that target before checking height.
+        Block target = clicked.isReplaceable() ? clicked : clicked.getRelative(event.getBlockFace());
+        Material placing = item.getType();
+        String denial = null;
+
+        if (isChestOrBarrel(placing)) {
+            if (target.getWorld().getEnvironment() != World.Environment.NORMAL) {
+                denial = "네더와 엔드에는 플레이어 보관함을 설치할 수 없습니다.";
+            } else if (target.getY() < CHEST_MIN_Y) {
+                denial = "상자와 통은 오버월드 Y=100 이상에서만 설치할 수 있습니다.";
+            }
+        }
+
+        if (denial == null && isRestrictedWorkBlock(placing) && target.getY() < WORK_MIN_Y) {
+            denial = "이 작업용 블록은 Y=30 이상에서만 설치할 수 있습니다.";
+        }
+
+        if (denial == null && insideStorageZone(target)) {
+            denial = "플레이어 보관함 주변 반경 2블록에는 블록을 설치할 수 없습니다.";
+        }
+        // A chest may join an existing adjacent chest. Conservatively check
+        // matching neighboring halves too, so a double-chest placement cannot
+        // extend into a protected-storage radius from an unprotected anchor.
+        if (denial == null && isChestOrBarrel(placing)) {
+            for (BlockFace face : new BlockFace[]{BlockFace.NORTH, BlockFace.SOUTH,
+                    BlockFace.EAST, BlockFace.WEST}) {
+                Block neighbor = target.getRelative(face);
+                if (neighbor.getType() == placing && insideStorageZone(neighbor)) {
+                    denial = "플레이어 보관함 주변 반경 2블록에는 블록을 설치할 수 없습니다.";
+                    break;
+                }
+            }
+        }
+
+        if (denial != null) {
+            // Deny both halves explicitly: do not invoke vanilla placement and
+            // do not allow the clicked block's interaction as a fallback.
+            event.setUseItemInHand(Event.Result.DENY);
+            event.setUseInteractedBlock(Event.Result.DENY);
+            event.setCancelled(true);
+            event.getPlayer().sendMessage(denial);
         }
     }
 
@@ -507,65 +568,10 @@ public final class ServerRulesPlugin extends JavaPlugin implements Listener {
     }
 
     private void deny(BlockPlaceEvent event, String message) {
-        Player player = event.getPlayer();
-        ItemStack attemptedItem = event.getItemInHand();
-        ItemStack fingerprint = attemptedItem == null ? null : attemptedItem.clone();
-        int countBefore = fingerprint == null || fingerprint.getType().isAir()
-                ? 0 : countSimilarItems(player, fingerprint);
-        Material expectedPlacedType = event.getBlockPlaced().getType();
-
-        // Cancel before the server completes placement. Never issue a fixed
-        // refund: that would duplicate items on server versions where a
-        // cancelled placement already preserves the stack.
+        // Bukkit does not consume the held item when a placement event is
+        // cancelled. Do not manually refund: doing so can duplicate items.
         event.setCancelled(true);
-        player.sendMessage(message);
-
-        // Reconcile only a measured one-item deficit. This also covers servers
-        // or other plugins that consume the placement item despite cancellation.
-        if (fingerprint == null || fingerprint.getType().isAir() || countBefore <= 0) return;
-        Bukkit.getScheduler().runTask(this, () -> {
-            if (!player.isOnline()) return;
-            // If another plugin ultimately allowed the placement, do not refund.
-            if (!event.isCancelled() || event.getBlockPlaced().getType() == expectedPlacedType) return;
-
-            int countAfter = countSimilarItems(player, fingerprint);
-            int missing = Math.min(1, Math.max(0, countBefore - countAfter));
-            if (missing == 0) {
-                // Also correct a client-side predicted decrement when the
-                // server-side inventory count never actually changed.
-                player.updateInventory();
-                return;
-            }
-
-            ItemStack refund = fingerprint.clone();
-            refund.setAmount(missing);
-            var leftovers = player.getInventory().addItem(refund);
-            // Never drop leftovers into the world: an item may have been moved
-            // out of the player inventory rather than consumed. Dropping here
-            // could turn that race into a duplication exploit.
-            if (!leftovers.isEmpty()) {
-                getLogger().warning("Could not restore a cancelled placement item to " + player.getName()
-                        + " because their inventory had no free slot. No world drop was created.");
-                player.sendMessage("취소된 설치의 아이템 복구 공간이 부족합니다. 관리자에게 알려주세요.");
-            }
-            player.updateInventory();
-        });
-    }
-
-    private int countSimilarItems(Player player, ItemStack reference) {
-        int total = 0;
-        PlayerInventory inventory = player.getInventory();
-        for (ItemStack item : inventory.getStorageContents()) {
-            if (item != null && item.isSimilar(reference)) total += item.getAmount();
-        }
-        for (ItemStack item : inventory.getArmorContents()) {
-            if (item != null && item.isSimilar(reference)) total += item.getAmount();
-        }
-        ItemStack offhand = inventory.getItemInOffHand();
-        if (offhand != null && offhand.isSimilar(reference)) total += offhand.getAmount();
-        ItemStack cursor = player.getItemOnCursor();
-        if (cursor != null && cursor.isSimilar(reference)) total += cursor.getAmount();
-        return total;
+        event.getPlayer().sendMessage(message);
     }
 
 }
